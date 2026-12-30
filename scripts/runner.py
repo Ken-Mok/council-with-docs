@@ -21,6 +21,7 @@ import providers
 SEATS = tuple(prompts.PERSPECTIVES)
 POSITIONS = ("support", "accept with reservations", "object")
 MAX_SYNTHESIS = 3  # Initial version plus two revisions.
+INVALID_REPLY = "invalid reply, verify original"
 
 
 def require(condition, message):
@@ -209,16 +210,24 @@ class Council:
         if metrics is not None:
             call.update(model=model, usage=metrics)
         providers.validate_session(session)
-        exchange.markdown_bytes(text)
         require(self.session(seat) in (None, session), "session mismatch")
-        require(not any((self.session(other) or "").lower() == session.lower()
-                        and settings["provider"] == config["provider"]
-                        for other, settings in self.panel["seats"].items() if other != seat),
-                "another seat already uses this session")
+        # A completed call binds its session even when the body cannot be used.
+        call["session"] = session
+        for previous in self.calls:
+            other = previous["seat"]
+            if (other != seat and self.panel["seats"][other]["provider"] == config["provider"]
+                    and previous.get("session", "").lower() == session.lower()):
+                if previous["status"] == "held":
+                    previous.update(status="blocked", error="duplicate provider session")
+                raise ValueError("another seat already uses this session")
         if model and config["model"] and config["model"] != model:
             call.update(status="blocked", error="reported model differs from requested model")
             return
-        call.update(status="saved", session=session, text=text)
+        if text is None:
+            call.update(status="held", error=INVALID_REPLY)
+            return
+        exchange.markdown_bytes(text)
+        call.update(status="saved", text=text)
         call.pop("error", None)
 
     def store_saved(self):
@@ -235,7 +244,7 @@ class Council:
                 try:
                     exchange.markdown_bytes(call.get("text"))
                 except ValueError:
-                    call.update(status="held", error="invalid saved Markdown, verify original")
+                    call.update(status="held", error=INVALID_REPLY)
                     continue
                 self.store.put(key, call["text"])
             del call["text"]
@@ -260,6 +269,14 @@ class Council:
         require(not call.get("retry"), "retry limit reached")
         call.update(status="queued", error=None)
         self.store.save_state(self.state)
+
+    def collect(self, call, future):
+        try:
+            result = future.result()
+        except providers.InvalidReply as delivered:
+            self.accept(call, delivered.session, None, delivered.model, delivered.usage)
+        else:
+            self.accept(call, result.session, result.text, result.model, result.usage)
 
     def dispatch(self):
         require(self.next_action() == "step RUN --dispatch", "dispatch unavailable, check status")
@@ -299,8 +316,7 @@ class Council:
             for future in as_completed(futures):
                 call = futures[future]
                 try:
-                    result = future.result()
-                    self.accept(call, result.session, result.text, result.model, result.usage)
+                    self.collect(call, future)
                 except providers.SessionMismatch as error:
                     call.update(status="blocked", error=str(error))
                 except providers.ProviderError as error:
@@ -369,7 +385,8 @@ def compact_status(report):
     for seat, details in report["seats"].items():
         status = details["status"]
         if status in errors:
-            problems[seat] = {"status": status, "error": errors[status]}
+            message = INVALID_REPLY if details["error"] == INVALID_REPLY else errors[status]
+            problems[seat] = {"status": status, "error": message}
     return {**summary, "problems": problems}
 
 

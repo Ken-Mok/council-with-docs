@@ -92,6 +92,7 @@ Start with `status`. Do not issue another dispatch to find out whether one succe
 | --- | --- |
 | A result was saved before its local write finished | `python3 "$RUNNER" recover "$RUN"` reconciles the stored result with its destination without calling a provider. |
 | A held seat finished and you verified its original response | Submit those exact bytes and the original session ID, for example `python3 "$RUNNER" recover "$RUN" A --session "$SESSION" < original.md`. |
+| A provider completed the turn but returned unusable Markdown | The delivery still counts. Inspect full status for the original session and reported model. Recover only a verified original from that same session. If there is no usable original, abandon the run. Never queue another send for that turn. |
 | You confirmed that the request never reached the provider | `python3 "$RUNNER" retry "$RUN" A --confirmed-undelivered` queues only that seat. A separate explicit dispatch sends it. Limit one retry. |
 | Delivery is unclear or a provider may still be working | Keep the run on hold. A timeout or missing output is insufficient evidence of non-delivery. |
 | A vote is marked `invalid` | Inspect the original. Do not edit or count it. If a revision is appropriate and available, address the problem in a new synthesis and collect fresh votes. Otherwise report incomplete positions. |
@@ -101,7 +102,9 @@ After an interruption during a chair write, inspect the original file and receip
 
 ## Report usage and close
 
-`usage` reports attempts, calls with known usage, missing reports, per-metric totals and coverage. Check counts per seat. For a cumulative session counter, the runner subtracts a known prior total. A missing baseline or a reset can leave that metric unknown. Copilot's temporary usage file is removed with the call's working directory. Each provider defines its own token and cache fields. Never sum a cache subset into its parent count. A partial total cannot establish savings. A matched comparison requires the same brief, panel, workload and measurement boundaries, including the chair.
+`usage` reports attempts, calls with known usage, missing reports, per-metric totals and coverage. Check counts per seat. For a cumulative session counter, the runner subtracts a known prior total. A missing baseline or a reset can leave that metric unknown. A Copilot checkpoint for a different model cannot establish the current turn's usage. Copilot's temporary usage file is removed with the call's working directory.
+
+Each provider defines its own token and cache fields. Never sum a cache subset into its parent count. A partial total cannot establish savings. A matched comparison requires the same brief, panel, workload and measurement boundaries, including the chair.
 
 After completing or abandoning a run, save the authorized report outside the temporary exchange. Use `python3 "$RUNNER" close "$RUN"` when recovery is no longer needed. This removes the verified local exchange. CLI session histories, account records and files you supplied have separate retention rules.
 

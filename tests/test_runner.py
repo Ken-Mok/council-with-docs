@@ -288,6 +288,14 @@ class RunnerTests(unittest.TestCase):
         self.step(success=False)
         state = self.status()
         self.assertEqual(state["seats"]["A"]["status"], "held")
+        self.invoke("recover", run, "A", "--session", SESSION["C"], body="wrong", success=False)
+        self.invoke("retry", run, "A", "--confirmed-undelivered", success=False)
+        self.step(success=False)
+        self.assertFalse(list(self.root.glob("challenges-*")))
+        self.assertEqual(state["seats"]["A"]["session"], SESSION["A"])
+        self.assertEqual(state["usage"]["reported"], 3)
+        self.assertEqual(self.compact("status", run)["problems"],
+                         {"A": {"status": "held", "error": "invalid reply, verify original"}})
         self.assertNotIn(".proposals/A", state["receipts"])
         for seat in "BC":
             self.assertEqual(state["seats"][seat]["status"], "recorded")
@@ -303,6 +311,58 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual((run / ".proposals/A.md").read_bytes(), original.encode())
         self.release("proposals")
         self.assertEqual(len(self.calls("proposals", "A")), 1)
+        (self.root / "bom-A").unlink()
+        self.step()
+        call = self.calls("challenges", "A")[0]
+        self.assertIn(SESSION["A"], call["args"])
+        self.assertNotIn(SESSION["C"], call["args"])
+        self.assertIn("proposals by B", call["prompt"])
+
+    def test_invalid_reply_keeps_reported_identity_and_usage_on_resume(self):
+        self.providers()
+        run = self.start()
+        self.step()
+        self.release("proposals")
+        (self.root / "bom-C").touch()
+        self.step(success=False)
+        self.invoke("retry", run, "C", "--confirmed-undelivered", success=False)
+        self.invoke("recover", run, "C", "--session", SESSION["A"], body="wrong", success=False)
+        seat = self.status()["seats"]["C"]
+        self.assertEqual(seat["status"], "held")
+        self.assertEqual(seat["session"], SESSION["C"])
+        self.assertEqual(seat["reported_model"], "gamma")
+        self.assertTrue(seat["model_verified"])
+        self.assertEqual(seat["usage"]["totals"], {"input_tokens": 200, "output_tokens": 40})
+        self.invoke("recover", run, "C", "--session", SESSION["C"], body="verified challenge")
+        self.release("challenges")
+        recovered = self.status()["seats"]["C"]
+        self.assertEqual(recovered["usage"], seat["usage"])
+        self.assertEqual(recovered["reported_model"], "gamma")
+        self.assertEqual(len(self.calls("challenges", "C")), 1)
+
+    def test_invalid_reply_with_wrong_model_cannot_be_retried_or_recovered(self):
+        self.providers()
+        for group in ("proposals", "challenges"):
+            with self.subTest(group=group):
+                run = self.start()
+                if group == "challenges":
+                    self.step()
+                    self.release("proposals")
+                for marker in ("model-mismatch", "bom-C"):
+                    (self.root / marker).touch()
+                self.step(success=False)
+                for marker in ("model-mismatch", "bom-C"):
+                    (self.root / marker).unlink()
+                self.invoke("retry", run, "C", "--confirmed-undelivered", success=False)
+                self.invoke("recover", run, "C", "--session", SESSION["C"], body="wrong", success=False)
+                self.release(group, success=False)
+                self.step(success=False)
+                seat = self.status()["seats"]["C"]
+                self.assertEqual(seat["status"], "blocked")
+                self.assertEqual(seat["session"], SESSION["C"])
+                self.assertEqual(seat["reported_model"], "different")
+                self.assertEqual(seat["usage"]["unknown"], 0)
+                self.assertEqual(len(self.calls(group, "C")), 1)
 
     def test_failure_can_recover_only_original_session_without_replay(self):
         self.providers()
@@ -313,6 +373,8 @@ class RunnerTests(unittest.TestCase):
         self.step(success=False)
         state = self.status()
         self.assertEqual(state["seats"]["B"]["status"], "held")
+        self.assertEqual(self.compact("status", run)["problems"],
+                         {"B": {"status": "held", "error": "delivery unknown"}})
         self.assertEqual(state["usage"]["unknown"], 1)
         self.assertNotIn("private diagnostic", str(state))
         self.step(success=False)
@@ -369,6 +431,21 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(state["language"], "English")
         self.assertEqual(sum(s["status"] == "blocked" for s in state["seats"].values()), 1)
         self.release("proposals", success=False)
+
+    def test_invalid_reply_cannot_hide_a_duplicate_provider_session(self):
+        self.providers()
+        self.config.write_text(json.dumps({"seats": {
+            s: {"provider": "codex", "model": None} for s in "ABC"}}))
+        run = self.start()
+        for marker in ("bom-B", "wrong-session-B", "wrong-session-C"):
+            (self.root / marker).touch()
+        self.step(success=False)
+        self.assertEqual(self.status()["seats"]["B"]["status"], "blocked")
+        self.invoke("retry", run, "B", "--confirmed-undelivered", success=False)
+        self.invoke("recover", run, "B", "--session", str(uuid.UUID(int=99)),
+                    body="conflicting", success=False)
+        self.release("proposals", success=False)
+        self.assertTrue((run / ".proposals/A.md").is_file())
 
     def test_queued_retry_and_invalid_vote_do_not_deadlock_each_other(self):
         self.through_replies()

@@ -62,4 +62,6 @@ python3 "$TOOL" close "$RUN"
 
 Report a cleanup failure. If a stop interrupted removal of the documents, verify the original directory and repeat the same close operation. The helper checks each remaining entry. A stop after the journal was removed can leave an empty directory or its lock. The helper can no longer verify ownership of that run. Inspect only the exact recorded path and remove remnants manually only when ownership is certain and every participant has stopped. Preserve unexpected files. Never sweep temporary directories by name.
 
+Finish active runs before upgrading. If an older build accepted a document containing only whitespace and a byte order mark, this version rejects it even during cleanup. Stop all work, verify the recorded path and preserve any required originals. Use the same trusted build that created the run to abandon it if necessary and close it. Never edit a document or its receipt to force cleanup.
+
 Closing a local exchange does not remove separate copies, provider histories or input files.

@@ -27,6 +27,16 @@ class ProviderError(ValueError):
     """Safe to report. A failed invocation can still have reached the provider."""
 
 
+class InvalidReply(ProviderError):
+    """The provider completed the request but returned unusable Markdown."""
+
+    def __init__(self, session: str, model: str | None, usage: dict[str, int]):
+        super().__init__("provider completed the request with invalid Markdown")
+        self.session = session
+        self.model = model
+        self.usage = usage
+
+
 class SessionMismatch(ProviderError):
     """The provider identified a different session or rerouted a model."""
 
@@ -308,6 +318,8 @@ def _add_copilot_usage(usage, data):
 def _copilot(events, previous, report):
     session = answer = receipt = usage = messages = None
     metrics = {}
+    checkpoint = {}
+    final = False
     model = None
     seen = set()
     for event in events:
@@ -349,6 +361,7 @@ def _copilot(events, previous, report):
             if nested:
                 continue
             messages = _add_copilot_usage(messages, {"outputTokens": data.get("outputTokens")})
+            checkpoint = {}
             final = not data.get("toolRequests") and data.get("phase") in (
                 None, "response", "final_answer")
             answer = data.get("content") if final else None
@@ -364,15 +377,19 @@ def _copilot(events, previous, report):
         elif kind == "session.shutdown" and "modelMetrics" in data:
             metrics = data["modelMetrics"]
             model = _reported_model(model, _aggregate_model(metrics))
-        elif kind == "session.usage_checkpoint" and answer:
+        elif kind == "session.usage_checkpoint" and final:
             # A checkpoint before the reply can describe a previous turn.
             snapshot = data.get("accountingSnapshot")
             if isinstance(snapshot, dict) and isinstance(snapshot.get("modelMetrics"), dict):
-                metrics = snapshot["modelMetrics"]
+                checkpoint = snapshot["modelMetrics"]
     if receipt is None:
         _reject()
     model = _reported_model(model, _aggregate_model(report))
     metrics = report or metrics
+    # A checkpoint is a fallback. It must agree with the responder, whose
+    # identity may have arrived later in the event stream.
+    if not metrics and (model is None or checkpoint.keys() == {model}):
+        metrics = checkpoint
     if model is None:
         model = _aggregate_model(metrics)
     if not usage and metrics:
@@ -418,8 +435,14 @@ def invoke(provider: str, prompt: str, *, session: str | None = None,
         validate_session(result.session)
         if session and session != result.session:
             raise SessionMismatch("provider returned a different session")
-        exchange.markdown_bytes(result.text)
-        return result
+        try:
+            exchange.markdown_bytes(result.text)
+        except ValueError:
+            invalid = InvalidReply(result.session, result.model, result.usage)
+        else:
+            return result
+        # Raise outside the handler so a Unicode exception cannot retain the reply.
+        raise invalid
     except ProviderError:
         raise
     except OSError:

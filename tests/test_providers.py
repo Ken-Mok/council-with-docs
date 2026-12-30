@@ -214,10 +214,64 @@ class ProviderTests(unittest.TestCase):
             ("codex", output(*CODEX[:2], {"type": "item.completed", "item": {
                 "type": "agent_message", "text": empty}}, CODEX[-1])),
         ):
-            with self.subTest(provider=provider), self.assertRaises(providers.ProviderError):
-                self.call(provider, data)
+            with self.subTest(provider=provider):
+                with self.assertRaises(providers.ProviderError) as failure:
+                    self.call(provider, data)
+                self.assertEqual(getattr(failure.exception, "session", None), SESSION)
+                self.assertIsInstance(failure.exception, providers.InvalidReply)
         text = empty + ANSWER
         self.assertEqual(self.call("claude", output(dict(CLAUDE, result=text))).text, text)
+
+    def test_completed_invalid_reply_carries_only_verified_metadata(self):
+        claude = dict(CLAUDE, usage={"input_tokens": 12}, result="private reply\ud800")
+        message = {"type": "assistant.message", "data": {"model": "gamma", "content": ""}}
+        snapshot = {"modelMetrics": {"gamma": {"usage": {"inputTokens": 31}}}}
+        checkpoint = {"type": "session.usage_checkpoint", "data": {"accountingSnapshot": snapshot}}
+        for provider, data, model, usage in (
+            ("claude", json.dumps(claude).encode(), "claude-sonnet-4-6", {"input_tokens": 12}),
+            ("claude", output(dict(claude, result={"bad": "private reply"})),
+             "claude-sonnet-4-6", {"input_tokens": 12}),
+            ("copilot", output(message, checkpoint, COPILOT[-1]), "gamma", {"input_tokens": 31}),
+            ("copilot", output(COPILOT[3], COPILOT[-1]), "gamma",
+             {"input_tokens": 40, "cached_input_tokens": 12, "output_tokens": 5}),
+            ("codex", output(*CODEX[:2], CODEX[-1]), None, CODEX[-1]["usage"]),
+        ):
+            with self.subTest(provider=provider, usage=usage):
+                with self.assertRaises(providers.ProviderError) as failure:
+                    self.call(provider, data)
+                error = failure.exception
+                self.assertEqual(vars(error), {"session": SESSION, "model": model, "usage": usage})
+                self.assertIsInstance(error, providers.InvalidReply)
+                self.assertNotIn("private reply", repr(error.args))
+                self.assertNotIn("private reply", str(error))
+                self.assertIsNone(error.__context__)
+
+    def test_identity_conflicts_precede_invalid_reply_handling(self):
+        with self.assertRaises(providers.SessionMismatch):
+            self.call("claude", output(dict(CLAUDE, result="")), session=OTHER)
+        message = {"type": "assistant.message", "data": {"model": "other", "content": ""}}
+        with self.assertRaises(providers.SessionMismatch):
+            self.call("copilot", output(message, COPILOT[3], COPILOT[-1]))
+        # Incomplete transport output is still uncertain, with no asserted receipt.
+        with self.assertRaises(providers.ProviderError) as failure:
+            self.call("codex", output(*CODEX[:-1]))
+        self.assertFalse(hasattr(failure.exception, "session"))
+
+    def test_copilot_checkpoint_for_another_model_does_not_count(self):
+        totals = {"inputTokens": 7777, "outputTokens": 8888}
+        snapshot = {"modelMetrics": {"different": {"usage": totals}}}
+        checkpoint = {"type": "session.usage_checkpoint", "data": {"accountingSnapshot": snapshot}}
+        message = {"type": "assistant.message", "data": {"model": "gamma", "content": ANSWER}}
+        result = self.call("copilot", output(message, checkpoint, COPILOT[-1]), model="gamma")
+        self.assertEqual(result, providers.Result(ANSWER, SESSION, {}, "gamma"))
+        # Identity can arrive after a checkpoint. Keep a reliable message count.
+        final = {"type": "model.call_final_result", "data": {"model": "gamma", "result": "success"}}
+        result = self.call("copilot", output(COPILOT[4], checkpoint, final, COPILOT[-1]))
+        self.assertEqual(result, providers.Result(ANSWER, SESSION, {"output_tokens": 3}, "gamma"))
+        # A progress message does not make a checkpoint final.
+        snapshot["modelMetrics"] = {"gamma": {"usage": totals}}
+        result = self.call("copilot", output(COPILOT[2], checkpoint, message, COPILOT[-1]))
+        self.assertEqual(result.usage, {})
 
     def test_copilot_resumed_cache_marker_is_metadata(self):
         marker = {"type": "prompt_cache_prefix_change", "data": {}}
