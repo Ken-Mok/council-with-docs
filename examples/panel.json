@@ -1,0 +1,9 @@
+{
+  "language": "English",
+  "timeout": 300,
+  "seats": {
+    "A": {"name": "Outcomes", "provider": "claude", "model": null},
+    "B": {"name": "Operations", "provider": "copilot", "model": null},
+    "C": {"name": "Alternatives", "provider": "codex", "model": null}
+  }
+}

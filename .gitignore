@@ -1,0 +1,11 @@
+# Council material belongs in private temporary storage.
+.scratch/
+.env
+.env.*
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.DS_Store
